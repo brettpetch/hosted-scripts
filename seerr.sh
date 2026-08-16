@@ -66,6 +66,90 @@ function _seerr_install() {
     echo "Succesfully built"
 }
 
+function _seerr_upgrade() {
+    echo "Stopping seerr..."
+    systemctl --user stop seerr || {
+        echo "Failed to stop seerr"
+        exit 1
+    }
+
+    backup_dir="$HOME/seerr-backup-$(date +%Y%m%d-%H%M%S)"
+
+    echo "Creating backup..."
+    mkdir -p "$backup_dir"
+
+    cp -a "$HOME/seerr/config" "$backup_dir/" || {
+        echo "Failed to backup config"
+        systemctl --user start seerr
+        exit 1
+    }
+
+    cp -a "$HOME/seerr/env.conf" "$backup_dir/" 2>/dev/null || true
+
+    echo "Backup created: $backup_dir"
+
+    echo "Downloading latest Seerr release..."
+    dlurl="$(curl -sS https://api.github.com/repos/seerr-team/seerr/releases/latest | jq -r .tarball_url)"
+
+    if [[ -z "$dlurl" || "$dlurl" == "null" ]]; then
+        echo "Failed to get latest Seerr release"
+        systemctl --user start seerr
+        exit 1
+    fi
+
+    wget "$dlurl" -q -O "$HOME/seerr-upgrade.tar.gz" >> "$log" 2>&1 || {
+        echo "Download failed"
+        systemctl --user start seerr
+        exit 1
+    }
+
+    echo "Removing old application files..."
+    rm -rf "$HOME/seerr"
+
+    mkdir -p "$HOME/seerr"
+
+    echo "Extracting new Seerr version..."
+    tar --strip-components=1 \
+        -C "$HOME/seerr" \
+        -xzf "$HOME/seerr-upgrade.tar.gz" >> "$log" 2>&1 || {
+        echo "Extraction failed"
+        exit 1
+    }
+
+    rm -f "$HOME/seerr-upgrade.tar.gz"
+
+    echo "Restoring configuration..."
+    rm -rf "$HOME/seerr/config"
+    cp -a "$backup_dir/config" "$HOME/seerr/config"
+
+    if [[ -f "$backup_dir/env.conf" ]]; then
+        cp -a "$backup_dir/env.conf" "$HOME/seerr/env.conf"
+    fi
+
+    echo "Applying npm configuration..."
+    sed -i 's|engine-strict=true|engine-strict=false|g' "$HOME/seerr/.npmrc"
+
+    echo "Installing dependencies..."
+    pnpm install --prefix "$HOME/seerr" >> "$log" 2>&1 || {
+        echo "Failed to install dependencies"
+        exit 1
+    }
+
+    echo "Building Seerr..."
+    pnpm --prefix "$HOME/seerr" build >> "$log" 2>&1 || {
+        echo "Failed to build Seerr"
+        exit 1
+    }
+
+    echo "Starting Seerr..."
+    systemctl --user start seerr || {
+        echo "Failed to start Seerr"
+        exit 1
+    }
+
+    echo "Seerr successfully upgraded"
+}
+
 function _port() {
     LOW_BOUND=$1
     UPPER_BOUND=$2
@@ -131,6 +215,7 @@ echo ""
 echo "What do you like to do?"
 echo ""
 echo "install = Install seerr"
+echo "upgrade = Upgrade seerr"
 echo "uninstall = Completely removes seerr"
 echo "exit = Exits Installer"
 while true; do
@@ -141,6 +226,12 @@ while true; do
             _deps
             _seerr_install
             _service
+            break
+            ;;
+        "upgrade")
+            clear
+            _deps
+            _seerr_upgrade
             break
             ;;
         "uninstall")
