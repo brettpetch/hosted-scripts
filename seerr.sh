@@ -17,17 +17,25 @@ function _deps() {
     fi
     export NVM_DIR="$([ -z "${XDG_CONFIG_HOME-}" ] && printf %s "${HOME}/.nvm" || printf %s "${XDG_CONFIG_HOME}/nvm")"
     [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh" # This loads nvm
-    nvm install --lts >> "$log" 2>&1 || {
+    nvm install 22 >> "$log" 2>&1 || {
         echo "node failed to install"
         exit 1
     }
-    echo "Node LTS installed."
+    nvm use 22 >> "$log" 2>&1 || {
+        echo "Failed to select Node 22"
+        exit 1
+    }
+    echo "Node 22 installed and selected."
     echo "Installing pnpm"
     npm install -g pnpm >> "$log" 2>&1 || {
         echo "pnpm failed to install"
         exit 1
     }
     source "$HOME/.bashrc"
+    nvm use 22 >> "$log" 2>&1 || {
+        echo "Failed to select Node 22"
+        exit 1
+    }
     echo "pnpm installed."
 }
 
@@ -45,24 +53,50 @@ function _seerr_install() {
 
     # Changing baseurl before build
     # export seerr_BASEURL='/baseurl'
-    
-    # Bypass Node version requirement, build with latest LTS.
-    sed -i 's|engine-strict=true|engine-strict=false|g' $HOME/seerr/.npmrc
-    
+
     echo "Installing dependencies via pnpm (this might take a while)"
-    pnpm install --prefix $HOME/seerr >> "$log" 2>&1 || {
+    if ! (cd "$HOME/seerr" && CYPRESS_INSTALL_BINARY=0 npm_config_build_from_source=true pnpm install --frozen-lockfile) >> "$log" 2>&1; then
         echo "Failed to install dependencies"
         exit 1
-    }
+    fi
     echo "Dependencies installed"
 
+    echo "Building SQLite native module from source for this system"
+    if ! (cd "$HOME/seerr" && npm_config_build_from_source=true pnpm rebuild sqlite3) >> "$log" 2>&1; then
+        echo "Failed to rebuild SQLite. See $log for details."
+        exit 1
+    fi
+    if ! (cd "$HOME/seerr" && node -e 'require("sqlite3")') >> "$log" 2>&1; then
+        echo "SQLite failed to load under Node $(node --version). See $log for details."
+        exit 1
+    fi
+    echo "SQLite native module is ready"
+
     echo "Building seerr (this might take a while)"
-    # Limit CPU
-    sed -i "s|256000,|256000,\n    cpus: 6,|g" $HOME/seerr/next.config.js
-    pnpm --prefix $HOME/seerr build >> "$log" 2>&1 || {
+    # Limit build CPU usage across Seerr releases, whose Next.js config filename
+    # has changed over time.
+    next_config=""
+    for candidate in "$HOME/seerr/next.config.mjs" "$HOME/seerr/next.config.ts" "$HOME/seerr/next.config.js"; do
+        if [[ -f "$candidate" ]]; then
+            next_config="$candidate"
+            break
+        fi
+    done
+    if [[ -n "$next_config" ]]; then
+        if grep -Eq 'cpus:[[:space:]]*[0-9]+' "$next_config"; then
+            echo "Build CPU limit is already configured"
+        elif grep -q 'largePageDataBytes:' "$next_config"; then
+            sed -i '/largePageDataBytes:/a\    cpus: 6,' "$next_config"
+        else
+            echo "No supported build CPU setting found in $(basename "$next_config"); skipping CPU limit"
+        fi
+    else
+        echo "No Next.js config found; skipping CPU limit"
+    fi
+    if ! (cd "$HOME/seerr" && pnpm build) >> "$log" 2>&1; then
         echo "Failed to build seerr sqlite"
         exit 1
-    }
+    fi
     echo "Succesfully built"
 }
 
@@ -73,6 +107,7 @@ function _port() {
 }
 
 function _service() {
+    local port
     mkdir -p "/home/$user/.config/systemd/user/"
     mkdir -p "/home/$user/.install/"
     mkdir -p "/home/$user/.config/seerr/"
@@ -89,20 +124,45 @@ Type=exec
 Restart=on-failure
 WorkingDirectory=%h/seerr
 ExecStart=$(which node) dist/index.js
+StandardOutput=append:$HOME/.logs/seerr.log
+StandardError=append:$HOME/.logs/seerr.log
 [Install]
 WantedBy=default.target
 EOF
-    port=$(_port 1000 18000)
-    cat > $HOME/seerr/env.conf << EOF
+    if [[ -f "$HOME/seerr/env.conf" ]]; then
+        port=$(sed -n 's/^PORT=//p' "$HOME/seerr/env.conf" | head -n 1)
+    fi
+    if [[ -z "$port" ]]; then
+        port=$(_port 1000 18000)
+        if [[ -f "$HOME/seerr/env.conf" ]]; then
+            printf '\nPORT=%s\n' "$port" >> "$HOME/seerr/env.conf"
+        else
+            cat > "$HOME/seerr/env.conf" << EOF
 # specify on which port to listen
 PORT=$port
 EOF
+        fi
+    fi
 
     systemctl --user daemon-reload
     systemctl --user enable --now -q seerr
     touch $HOME/.install/.seerr.lock
-    echo "seerr is up and running on http://$(hostname -f):$port/seerr"
+    echo "Seerr is listening at http://$(hostname -f):$port"
 
+}
+
+function _upgrade() {
+    if [[ ! -f "$HOME/.install/.seerr.lock" ]]; then
+        echo "Seerr is not installed."
+        return
+    fi
+
+    echo "Stopping Seerr for upgrade"
+    systemctl --user stop seerr
+    _deps
+    _seerr_install
+    _service
+    echo "Seerr has been upgraded to the latest version"
 }
 
 function _remove() {
@@ -131,6 +191,7 @@ echo ""
 echo "What do you like to do?"
 echo ""
 echo "install = Install seerr"
+echo "upgrade = Upgrade seerr to latest version"
 echo "uninstall = Completely removes seerr"
 echo "exit = Exits Installer"
 while true; do
@@ -141,6 +202,10 @@ while true; do
             _deps
             _seerr_install
             _service
+            break
+            ;;
+        "upgrade")
+            _upgrade
             break
             ;;
         "uninstall")
