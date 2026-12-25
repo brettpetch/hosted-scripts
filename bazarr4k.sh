@@ -25,15 +25,22 @@ SERVICE
 
 function _download() {
     echo "Downloading Bazarr 4K binaries"
-    wget "https://github.com/morpheus65535/bazarr/releases/latest/download/bazarr.zip" -q  --show-progress -O $HOME/bazarr4k.zip >> "$log" 2>&1
+    wget "https://github.com/morpheus65535/bazarr/releases/latest/download/bazarr.zip" --show-progress -O "$HOME/bazarr4k.zip" 2>&1 | tee -a "$log"
+    echo "Bazarr 4K download complete"
+
     echo "Extracting Bazarr 4K binaries"
-    unzip $HOME/bazarr4k.zip -d $HOME/Bazarr4k >> "$log" 2>&1
-    rm $HOME/bazarr4k.zip >> "$log" 2>&1
+    unzip -oq "$HOME/bazarr4k.zip" -d "$HOME/Bazarr4k" >> "$log" 2>&1
+    echo "Bazarr 4K extraction complete"
+    rm "$HOME/bazarr4k.zip" >> "$log" 2>&1
 
     echo "Downloading Python 3.13 binaries"
-    wget "https://github.com/astral-sh/python-build-standalone/releases/download/20260924/cpython-3.13.15+20260924-x86_64-unknown-linux-gnu-install_only.tar.gz" -q  --show-progress -O $HOME/python.tar.gz >> "$log" 2>&1
-    tar -xvf $HOME/python.tar.gz -C $HOME/Bazarr4k >> "$log" 2>&1
-    rm $HOME/python.tar.gz >> "$log" 2>&1
+    wget "https://github.com/astral-sh/python-build-standalone/releases/download/20260924/cpython-3.13.15+20260924-x86_64-unknown-linux-gnu-install_only.tar.gz" --show-progress -O "$HOME/python.tar.gz" 2>&1 | tee -a "$log"
+    echo "Python 3.13 download complete"
+
+    echo "Extracting Python 3.13 binaries"
+    tar -xf "$HOME/python.tar.gz" -C "$HOME/Bazarr4k" >> "$log" 2>&1
+    echo "Python 3.13 extraction complete"
+    rm "$HOME/python.tar.gz" >> "$log" 2>&1
 }
 
 function _install() {
@@ -77,6 +84,7 @@ echo "Welcome to The Bazarr 4K installer..."
 echo ""
 echo "What do you like to do?"
 echo "install = Install Bazarr 4K"
+echo "upgrade = Upgrade Bazarr 4K to latest version"
 echo "uninstall = Completely removes Bazarr 4K"
 echo "exit = Exits Installer"
 while true; do
@@ -87,6 +95,19 @@ while true; do
                 echo "Bazarr 4K is already installed."
             else
                 _install
+            fi
+            break
+            ;;
+        "upgrade")
+            if [[ -f "$HOME/.install/.bazarr4k.lock" ]]; then
+                systemctl --user stop bazarr4k
+                _systemd
+                _download
+                systemctl --user daemon-reload
+                systemctl --user start bazarr4k
+                echo "Bazarr 4K has been upgraded to the latest version"
+            else
+                echo "Bazarr 4K is not installed."
             fi
             break
             ;;
